@@ -1,0 +1,58 @@
+name: SSH PQC diagnostic
+on:
+  push:
+    branches: [codex/ssh-pqc-probe-dec04]
+permissions: {}
+jobs:
+  handshake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Authenticate without opening a remote session
+        env:
+          DIAG_HOST: ${{ secrets.DEPLOY_HOST }}
+          DIAG_USER: ${{ secrets.DEPLOY_USER }}
+          DIAG_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
+          DIAG_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -f -- "$work/identity" "$work/known_hosts" "$work/ssh.err"; rmdir -- "$work"' EXIT
+          test -n "$DIAG_KEY"
+          [[ "$DIAG_HOST" =~ ^[A-Za-z0-9:.][A-Za-z0-9:.-]*$ ]]
+          [[ "$DIAG_USER" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]
+          port=${DIAG_PORT:-22}
+          [[ "$port" =~ ^[0-9]{1,5}$ ]]
+          printf '%s\n' "$DIAG_KEY" > "$work/identity"
+          unset DIAG_KEY
+          printf '%s\n' 'ppm-verified-ksokol2 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMZ5rU+3whLBJ1y3w7P2DZ4jvJr3p1Zo0FIP0TudARD0' > "$work/known_hosts"
+          result=0
+          timeout 16s ssh -F /dev/null -v -nNT -i "$work/identity" -p "$port" -l "$DIAG_USER" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o StrictHostKeyChecking=yes -o CheckHostIP=no -o UpdateHostKeys=no \
+            -o HostKeyAlias=ppm-verified-ksokol2 -o HostKeyAlgorithms=ssh-ed25519 \
+            -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ClearAllForwardings=yes -o ControlPath=none -o ConnectTimeout=8 -- "$DIAG_HOST" \
+            >/dev/null 2>"$work/ssh.err" || {
+              if grep -q 'Host key verification failed' "$work/ssh.err"; then
+                echo 'Pinned server identity could not be verified.'
+              else
+                echo 'SSH connection or authentication failed.'
+              fi
+              exit 1
+            }
+          kex=$(awk '/kex: algorithm:/ {print $NF; exit}' "$work/ssh.err" | tr -d '\r')
+          sig=$(awk '/kex: host key algorithm:/ {print $NF; exit}' "$work/ssh.err" | tr -d '\r')
+          if ! [[ "$kex" =~ ^[A-Za-z0-9@._+-]+$ && "$sig" == ssh-ed25519 ]]; then
+            ssh -V
+            echo 'Authenticated, but negotiated KEX or signature could not be parsed.'
+            exit 1
+          fi
+          grep -q 'Authenticated to ' "$work/ssh.err"
+          printf 'Authenticated no-session probe: KEX=%s host_signature=%s\n' "$kex" "$sig"
+          case "$kex" in
+            mlkem768x25519-sha256|sntrup761x25519-sha512|sntrup761x25519-sha512@openssh.com) ;;
+            *) exit 1 ;;
+          esac
