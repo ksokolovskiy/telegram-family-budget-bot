@@ -1288,8 +1288,8 @@ async def receipt_retry(callback: CallbackQuery, bot: Bot) -> None:
     await callback.answer("Повторно распознаю чек…")
     try:
         async with receipt_progress(bot, callback.message.chat.id, rich) as progress:
-            pages = await download_receipt_pages(bot, [(tx.receipt_file_id, tx.receipt_mime_type or "image/jpeg")])
-            parsed = await ai_parser.parse_receipt_images(pages, names, runtime, progress=progress)
+            pages, native_text = await download_receipt_pages(bot, [(tx.receipt_file_id, tx.receipt_mime_type or "image/jpeg")])
+            parsed = await ai_parser.parse_receipt_images(pages, names, runtime, native_text=native_text, progress=progress)
     except (ReceiptError, AIUnavailableError) as error:
         await rich.send(bot, callback.message.chat.id, f"<p>{esc(error)}</p>")
         return
@@ -2012,8 +2012,8 @@ async def transaction_action(callback: CallbackQuery, state: FSMContext, bot: Bo
         await callback.answer("Повторно распознаю чек…")
         try:
             async with receipt_progress(bot, callback.message.chat.id, rich) as progress:
-                pages = await download_receipt_pages(bot, [(a["file_id"], a.get("mime_type") or "image/jpeg") for a in attachments if a.get("file_id")])
-                parsed = await ai_parser.parse_receipt_images(pages, names, runtime, progress=progress)
+                pages, native_text = await download_receipt_pages(bot, [(a["file_id"], a.get("mime_type") or "image/jpeg") for a in attachments if a.get("file_id")])
+                parsed = await ai_parser.parse_receipt_images(pages, names, runtime, native_text=native_text, progress=progress)
         except (ReceiptError, AIUnavailableError) as error:
             await rich.send(bot, callback.message.chat.id, f"<p>{esc(error)}</p>")
             return
@@ -2386,6 +2386,7 @@ async def shortcut_report(callback: CallbackQuery, bot: Bot) -> None:
 
 async def download_receipt_pages(bot, attachments):
     pages = []
+    texts = []
     for file_id, mime_type in attachments:
         try:
             file = await bot.get_file(file_id)
@@ -2393,10 +2394,14 @@ async def download_receipt_pages(bot, attachments):
         except Exception as error:
             raise ReceiptError("Не удалось загрузить исходный чек из Telegram. Повторите попытку или отправьте файл заново.") from error
         if mime_type.lower() == "application/pdf":
-            pages.extend(render_pdf_pages(raw))
+            pdf_pages = render_pdf_pages(raw)
+            native_text = extract_pdf_text(raw)
+            if native_text:
+                texts.append(f"PDF images {len(pages)+1}–{len(pages)+len(pdf_pages)}:\n{native_text}")
+            pages.extend(pdf_pages)
         else:
             pages.append((raw, mime_type))
-    return pages
+    return pages, "\n\n".join(texts) or None
 
 
 async def parse_receipt_file(
@@ -2444,8 +2449,8 @@ async def recognize_receipt_messages(messages: list[Message], bot: Bot, one_rece
         return
     try:
         async with receipt_progress(bot, messages[0].chat.id, rich) as progress:
-            pages = await download_receipt_pages(bot, attachments)
-            parsed = await ai_parser.parse_receipt_images(pages, names, runtime, progress=progress)
+            pages, native_text = await download_receipt_pages(bot, attachments)
+            parsed = await ai_parser.parse_receipt_images(pages, names, runtime, native_text=native_text, progress=progress)
     except (ReceiptError, AIUnavailableError) as error:
         token = secrets.token_urlsafe(12)
         _receipt_album_choices[token] = ReceiptAlbum(user_id=messages[0].from_user.id, chat_id=messages[0].chat.id, messages=messages, expires_at=expiry())

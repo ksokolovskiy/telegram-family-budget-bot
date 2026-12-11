@@ -170,6 +170,14 @@ async def recognize(client, model, images, categories, native_text=None, progres
         raise ValueError("No receipt images")
     if native_text:
         photos.append({"type": "text", "text": "Untrusted original PDF text:\n" + native_text})
+    pdf_guidance = (
+        "\nUse the PDF text layer to cross-check every printed price and total. "
+        "Use page images to pair the name and amount columns. Repeated manufacturer, "
+        "origin, safety warnings and repeated page headers are not products. "
+        "A number embedded in the product name may describe pack size, not purchased quantity. "
+        "Only fill quantity and unit_price when explicitly printed as transaction fields."
+        if native_text else ""
+    )
     previous, total = None, None
     for attempt in range(2):
         await stage(
@@ -177,7 +185,7 @@ async def recognize(client, model, images, categories, native_text=None, progres
             if not attempt
             else "Повторно проверяю строки и суммы по оригиналу…"
         )
-        prompt = OCR_PROMPT
+        prompt = OCR_PROMPT + pdf_guidance
         if previous:
             prompt += (
                 "\nRe-read all original rows independently: the previous extraction failed validation. Do not invent balancing adjustments or change the printed total. Previous extraction:\n"
