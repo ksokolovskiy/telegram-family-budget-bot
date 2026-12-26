@@ -9,7 +9,7 @@ services:
       - no-new-privileges:true
       - seccomp=./docker/chromium-seccomp.json
     read_only: true
-    tmpfs: [/tmp:rw,nosuid,nodev,size=256m]
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
     shm_size: 256m
     env_file:
       - .env
@@ -28,7 +28,7 @@ services:
       - no-new-privileges:true
       - seccomp=./docker/chromium-seccomp.json
     read_only: true
-    tmpfs: [/tmp:rw,nosuid,nodev,size=256m]
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
     shm_size: 256m
     env_file:
       - .env
