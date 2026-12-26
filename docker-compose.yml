@@ -18,6 +18,11 @@ services:
 
   bot:
     build: .
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/chromium-seccomp.json
     depends_on:
       postgres:
         condition: service_healthy
@@ -30,6 +35,11 @@ services:
 
   worker:
     build: .
+    init: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/chromium-seccomp.json
     depends_on:
       postgres:
         condition: service_healthy
