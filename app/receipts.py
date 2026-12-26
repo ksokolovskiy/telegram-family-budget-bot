@@ -5,9 +5,14 @@ import asyncio
 from dataclasses import dataclass
 from html.parser import HTMLParser
 import ipaddress
+import logging
+import os
 from urllib.parse import urljoin, urlsplit
 
 import aiohttp
+from aiohttp.resolver import DefaultResolver
+
+logger = logging.getLogger(__name__)
 
 MAX_RECEIPT_BYTES = 10 * 1024 * 1024
 MAX_URL_LENGTH = 2_048
@@ -16,6 +21,20 @@ MAX_PDF_PAGES = 5
 # Public receipt links are enabled in production.  The URL fetcher validates
 # redirects and rejects private-network destinations before downloading data.
 ENABLE_RECEIPT_URLS = True
+
+
+class PublicResolver(DefaultResolver):
+    """Validate the exact DNS answers handed to the socket connector.
+
+    A check followed by another DNS lookup leaves a DNS-rebinding window.
+    Reject mixed public/private answer sets rather than choosing one answer.
+    """
+
+    async def resolve(self, host, port=0, family=0):
+        answers = await super().resolve(host, port, family)
+        if not answers or any(not ipaddress.ip_address(answer["host"]).is_global for answer in answers):
+            raise ReceiptError("Допустимы только публичные ссылки на чек.")
+        return answers
 
 
 class ReceiptError(ValueError):
@@ -41,7 +60,10 @@ async def fetch_receipt_url(value: str) -> ReceiptPayload:
         raise ReceiptError("Нужна корректная публичная ссылка http:// или https://.")
     timeout = aiohttp.ClientTimeout(total=20, connect=8, sock_read=12)
     headers = {"User-Agent": "FamilyBudgetReceiptReader/1.0", "Accept": "text/html,application/pdf,image/*"}
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as client:
+    async with aiohttp.ClientSession(
+        timeout=timeout, headers=headers,
+        connector=aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False),
+    ) as client:
         for _ in range(MAX_REDIRECTS + 1):
             await _require_public_host(url)
             async with client.get(url, allow_redirects=False) as response:
@@ -81,22 +103,92 @@ async def render_dynamic_receipt(url: str) -> ReceiptPayload:
         raise ReceiptError("Для динамических чеков не установлен браузерный модуль.") from error
     try:
         async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(headless=True)
-            page = await browser.new_page(viewport={"width": 1280, "height": 900}, device_scale_factor=1)
+            # Fail closed when the runtime cannot provide Chromium's sandbox.
+            # Do not expose the bot/database/API credentials to the child.
+            browser = await playwright.chromium.launch(
+                headless=True, chromium_sandbox=True,
+                # Only intercepted, validated HTTP requests may leave the browser.
+                # A missed interception fails at this closed proxy, not the LAN.
+                proxy={"server": "http://127.0.0.1:9"},
+                args=["--proxy-bypass-list=<-loopback>", "--disable-quic"],
+                env={key: os.environ[key] for key in (
+                    "PATH", "HOME", "TMPDIR", "LANG", "PLAYWRIGHT_BROWSERS_PATH",
+                ) if key in os.environ},
+            )
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 900}, device_scale_factor=1,
+                service_workers="block", accept_downloads=False,
+            )
+            page = await context.new_page()
+
+            client = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=12),
+                connector=aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False),
+            )
+            fetched_bytes = 0
+            fetched_requests = 0
 
             async def guard(route) -> None:
+                nonlocal fetched_bytes, fetched_requests
                 try:
-                    await _require_public_host(route.request.url)
-                except ReceiptError:
+                    fetched_requests += 1
+                    if fetched_requests > 100:
+                        raise ReceiptError("Слишком много ресурсов на странице чека.")
+                    target = route.request.url
+                    if route.request.method not in {"GET", "HEAD"}:
+                        raise ReceiptError("Динамический чек требует неподдерживаемый запрос.")
+                    # Follow redirects here: Playwright routing does not intercept
+                    # every redirect hop. Revalidate AND pin DNS on every hop.
+                    for _ in range(MAX_REDIRECTS + 1):
+                        await _require_public_host(target)
+                        async with client.get(target, allow_redirects=False) as response:
+                            if response.status in {301, 302, 303, 307, 308}:
+                                location = response.headers.get("Location")
+                                if not location:
+                                    raise ReceiptError("Перенаправление без адреса.")
+                                target = urljoin(target, location)
+                                continue
+                            body = await _read_limited(response)
+                            fetched_bytes += len(body)
+                            if fetched_bytes > 3 * MAX_RECEIPT_BYTES:
+                                raise ReceiptError("Страница чека слишком велика.")
+                            # aiohttp decompresses bodies, so do not forward stale
+                            # Content-Encoding/Length or hop-by-hop headers.
+                            headers = {key: value for key, value in response.headers.items()
+                                       if key.lower() not in {
+                                           "content-encoding", "content-length", "transfer-encoding",
+                                           "connection", "keep-alive", "proxy-authenticate",
+                                           "proxy-authorization", "te", "trailer", "upgrade",
+                                       }}
+                            await route.fulfill(status=response.status, headers=headers, body=body)
+                            return
+                    raise ReceiptError("Слишком много перенаправлений.")
+                except (ReceiptError, aiohttp.ClientError, TimeoutError):
                     await route.abort()
-                else:
-                    await route.continue_()
 
-            await page.route("**/*", guard)
-            await page.goto(url, wait_until="networkidle", timeout=25_000)
-            screenshot = await page.screenshot(type="jpeg", quality=80, full_page=True)
-            await browser.close()
+            await context.route("**/*", guard)
+            await context.route_web_socket("**/*", lambda socket: socket.close())
+            try:
+                async with asyncio.timeout(30):
+                    response = await page.goto(url, wait_until="networkidle", timeout=25_000)
+                    if response is None or response.status >= 400:
+                        raise ReceiptError("Сайт динамического чека вернул ошибку.")
+                    height = await page.evaluate("document.documentElement.scrollHeight")
+                    if height > 20_000:
+                        raise ReceiptError("Страница чека слишком велика для распознавания.")
+                    screenshot = await page.screenshot(type="jpeg", quality=80, full_page=True)
+            finally:
+                await client.close()
+                await browser.close()
     except Exception as error:
+        # Browser exceptions may contain receipt URLs; log only a fixed
+        # deployment diagnosis and exception class, never the raw message.
+        diagnosis = "request_or_render_failure"
+        if "Executable doesn't exist" in str(error):
+            diagnosis = "missing_browser_executable"
+        elif "sandbox" in str(error).lower():
+            diagnosis = "chromium_sandbox_unavailable"
+        logger.warning("Dynamic receipt renderer failed: %s (%s)", diagnosis, type(error).__name__)
         raise ReceiptError("Не удалось открыть динамическую страницу чека.") from error
     if not screenshot or len(screenshot) > MAX_RECEIPT_BYTES:
         raise ReceiptError("Страница чека слишком велика для распознавания.")
@@ -104,7 +196,10 @@ async def render_dynamic_receipt(url: str) -> ReceiptPayload:
 
 
 async def _require_public_host(url: str) -> None:
-    hostname = urlsplit(url).hostname
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password:
+        raise ReceiptError("Допустимы только публичные ссылки http:// или https:// без пароля.")
+    hostname = parsed.hostname
     if not hostname:
         raise ReceiptError("У ссылки отсутствует домен.")
     try:

@@ -1,0 +1,66 @@
+{
+  "engine": "chromium",
+  "cases": [
+    {
+      "case": "url-js-rtl-jpeg",
+      "seconds": 3.98,
+      "bytes": 18524,
+      "width": 1280,
+      "height": 900
+    },
+    {
+      "case": "private-redirect",
+      "rejected": true
+    },
+    {
+      "case": "error",
+      "rejected": true
+    },
+    {
+      "case": "tall",
+      "rejected": true
+    },
+    {
+      "case": "timeout",
+      "rejected": true
+    }
+  ],
+  "smoke_passed": true,
+  "elapsed_seconds": 41.833,
+  "cpu_seconds": 7.922,
+  "peak_cpu_percent_one_core": 379.7,
+  "peak_anon_bytes_sampled": 193208320,
+  "cgroup_memory_peak_bytes": 613195776,
+  "dom_captures": [
+    {
+      "rows": [
+        "חלב\t12.90",
+        "לחם\t8.00",
+        "הנחה\t-3.00",
+        "לתשלום TOTAL\t17.90"
+      ],
+      "direction": "rtl"
+    }
+  ],
+  "dom_rows_correct": 4,
+  "ocr": "קבלה סינתטית\n\n12.90 ayn\n8.00 ‏לחם‎\n‎-3.00 ‏הנחה‎\n‎17.90 TOTAL ‏לתשלום‎\n",
+  "amounts_found": [
+    "12.90",
+    "8.00",
+    "3.00",
+    "17.90"
+  ],
+  "hebrew_words_found": [
+    "לחם",
+    "הנחה",
+    "לתשלום"
+  ],
+  "amount_recall": 1.0,
+  "ocr_number_tokens": [
+    "12.90",
+    "8.00",
+    "-3.00",
+    "17.90"
+  ],
+  "image_bytes": 18524
+}

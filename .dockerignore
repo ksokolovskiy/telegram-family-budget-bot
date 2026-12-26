@@ -15,3 +15,4 @@ uploads/
 *.sql
 *.bak
 *.sqlite*
+tools/browser-pilot/results/

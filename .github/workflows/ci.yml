@@ -33,6 +33,14 @@ jobs:
       - run: alembic upgrade head
       - run: git diff --check
       - run: docker build -t family-budget-bot:ci .
+      - name: Verify bundled browser through synthetic receipt URL (no network)
+        run: >-
+          docker run --rm --network none --init --read-only
+          --tmpfs /tmp:rw,nosuid,nodev,size=256m --shm-size=256m
+          --cap-drop ALL --security-opt no-new-privileges
+          --security-opt seccomp=docker/chromium-seccomp.json
+          -v "$PWD/tools:/smoke:ro" -e PYTHONPATH=/app
+          family-budget-bot:ci python /smoke/browser_smoke.py
 
   secrets:
     runs-on: ubuntu-latest
